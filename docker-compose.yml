@@ -1,0 +1,95 @@
+# Обратная связь родителям из голосового преподавателя: n8n + faster-whisper + Ollama + PostgreSQL + Cloudflare Tunnel (эпизод 67, пример, не проверен на живом сервере).
+# Данные несовершеннолетних: свой сервер, закрытые копии, согласие родителей и 152-ФЗ проверьте с юристом.
+# Теги образов закрепите после первого успешного запуска и обновляйте вовремя.
+name: tutor-feedback
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      TZ: ${TZ}
+      PGTZ: ${TZ}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  whisper:
+    build:
+      context: .
+      dockerfile: whisper.Dockerfile
+    restart: unless-stopped
+    environment:
+      WHISPER_MODEL: ${WHISPER_MODEL}             # small быстрее, medium точнее и тяжелее: проверьте на своих голосовых
+      MAX_SECONDS: "90"
+      MAX_BYTES: "3145728"
+    mem_limit: 2g
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - whisper_models:/models                    # порт наружу не публикуется
+
+  ollama:
+    image: ollama/ollama:latest                   # после запуска: docker compose exec ollama ollama pull qwen2.5:7b
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      whisper:
+        condition: service_started
+      ollama:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}   # задать один раз и не менять
+      N8N_HOST: ${HOST}
+      N8N_PROTOCOL: https
+      WEBHOOK_URL: https://${HOST}/
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"       # сценарий читает $env: токен бота и модель
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: none       # голосовые и заметки об учениках не остаются в истории выполнений
+      EXECUTIONS_DATA_SAVE_ON_ERROR: none
+      BOT_TOKEN: ${BOT_TOKEN}
+      OLLAMA_MODEL: ${OLLAMA_MODEL}
+      GENERIC_TIMEZONE: ${TZ}
+      TZ: ${TZ}
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}               # маршрут: ваш домен -> http://n8n:5678
+    depends_on:
+      - n8n
+    # Туннель доставляет сообщения Telegram без открытых портов. Редактор n8n закройте Cloudflare Access, путь вебхука оставьте доступным.
+    # Условия бесплатного Cloudflare Tunnel проверяйте на сайте Cloudflare.
+
+volumes:
+  pg_data:
+  n8n_data:
+  ollama_data:
+  whisper_models:
